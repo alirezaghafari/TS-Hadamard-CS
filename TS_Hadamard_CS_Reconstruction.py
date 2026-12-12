@@ -6,9 +6,9 @@
 # Authors       : Dr. Mohammad Amiri,
 #                 Alireza Ghafari
 #
-# Description   : Official implementation of the 2D Total Sequency (TS) ordering 
-#                 method for fast, deterministic, block-based 
-#                 compressive sensing reconstruction.
+# Description   : Official implementation of the Enhanced Real-Time 
+#                 Image Reconstruction via 2D Hadamard Total
+#                 Sequency Ordering in Compressive Sensing            
 # =============================================================================
 
 import os
@@ -200,7 +200,7 @@ time_pinv = time.perf_counter() - start_time_pinv
 # ----------------------------------------------------------------------
 # Dataset paths
 # ----------------------------------------------------------------------
-input_folder = '/Users/noone/Desktop/paper/archive/Urban 100/Urban100_HR'
+input_folder = 'data/set11'
 output_folder = 'results/'
 
 run_timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
