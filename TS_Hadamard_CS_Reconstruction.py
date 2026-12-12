@@ -1,3 +1,4 @@
+
 # =============================================================================
 #  Block-based Compressive Sensing using 2D Total Sequency (TS) Ordered Hadamard Matrix
 # =============================================================================
@@ -16,10 +17,10 @@ from skimage.metrics import structural_similarity as ssim
 from skimage.metrics import peak_signal_noise_ratio as psnr
 import numpy as np
 from PIL import Image
-from tqdm import tqdm  
+from tqdm import tqdm
 from scipy.linalg import hadamard
+from datetime import datetime
 import time
-
 
 # ----------------------------------------------------------------------
 # Image I/O
@@ -27,9 +28,15 @@ import time
 def load_image(image_path):
     """Load image and normalize to float in range [0, 1]."""
     img = Image.open(image_path)
-    img = np.array(img)
-    return img / 255.0  
+    
+    if img.mode == 'P':
+        img = img.convert('L')
+    elif img.mode == '1':
+        img = img.convert('L')
+    elif img.mode not in ('L', 'RGB'):
+        img = img.convert('RGB')
 
+    return np.array(img).astype(np.float32) / 255.0
 
 # ----------------------------------------------------------------------
 # Measurement matrix construction (once per run)
@@ -56,7 +63,7 @@ def calculate_total_sequency(H, row_index, nearest_factors):
     """Total Sequency (TS) = Row Sequency + Column Sequency after 2D reshape."""
     row = H[row_index, :]
     rows, cols = nearest_factors
-    reshaped = row.reshape(rows, cols) 
+    reshaped = row.reshape(rows, cols)
     RS = sum(calculate_zero_crossings(reshaped[i, :]) for i in range(rows))
     CS = sum(calculate_zero_crossings(reshaped[:, j]) for j in range(cols))
     TS = RS + CS
@@ -74,7 +81,6 @@ def sort_hadamard_by_total_sequency(H):
     sorted_H = H[sorted_indices, :]
     return sorted_H
 
-
 # ----------------------------------------------------------------------
 # Forward and inverse operators per block
 # ----------------------------------------------------------------------
@@ -86,7 +92,6 @@ def calculate_S(image, compressed_H):
 def reconstruct_image(S, compressed_H_pinv, shape):
     """x̂ = Φ⁺ y  (direct reconstruction using pre-computed pseudo-inverse)."""
     return np.reshape(np.dot(compressed_H_pinv, S), shape)
-
 
 # ----------------------------------------------------------------------
 # Block handling utilities
@@ -101,7 +106,7 @@ def split_image_into_blocks(image, block_size):
             if block.shape[0] < block_size or block.shape[1] < block_size:
                 if len(image.shape) == 2:
                     padded_block = np.zeros((block_size, block_size))
-                else:  
+                else:
                     padded_block = np.zeros((block_size, block_size, image.shape[2]))
                 padded_block[:block.shape[0], :block.shape[1]] = block
                 blocks.append(padded_block)
@@ -112,10 +117,7 @@ def split_image_into_blocks(image, block_size):
 def combine_blocks_into_image(blocks, image_shape, block_size):
     """Reassemble reconstructed blocks into full image (crop padded borders)."""
     rows, cols = image_shape[:2]
-    if len(image_shape) == 2:  
-        image = np.zeros((rows, cols))
-    else: 
-        image = np.zeros(image_shape)
+    image = np.zeros((rows, cols))
     block_idx = 0
     for i in range(0, rows, block_size):
         for j in range(0, cols, block_size):
@@ -123,126 +125,143 @@ def combine_blocks_into_image(blocks, image_shape, block_size):
             block_rows, block_cols = block.shape[:2]
             actual_rows = min(block_rows, rows - i)
             actual_cols = min(block_cols, cols - j)
-            if len(image_shape) == 2:
-                image[i:i+actual_rows, j:j+actual_cols] = block[:actual_rows, :actual_cols]
-            else:
-                image[i:i+actual_rows, j:j+actual_cols] = block[:actual_rows, :actual_cols]
+            image[i:i+actual_rows, j:j+actual_cols] = block[:actual_rows, :actual_cols]
             block_idx += 1
     return image
-
 
 # ----------------------------------------------------------------------
 # Full image processing pipeline (sampling + reconstruction)
 # ----------------------------------------------------------------------
 def process_image(image, new_compressed_H, compressed_H_pinv, block_size):
-    """Process one image: block-wise sampling → reconstruction (timed)."""
+    """Process one image: block-wise sampling and reconstruction."""
+    online_start_time = time.perf_counter()
     all_compressed_S = []
-    total_block_reconstruction_time = 0   
-    
-    if len(image.shape) == 2: 
-        # Grayscale path
+    total_block_reconstruction_time = 0
+
+    if len(image.shape) == 2:
         channel_blocks = split_image_into_blocks(image, block_size)
         for block in channel_blocks:
             compressed_S = calculate_S(block, new_compressed_H)
             all_compressed_S.append(compressed_S)
         reconstructed_blocks = []
-        start_time = time.time()
+        reconstruction_start_time = time.perf_counter()
         for compressed_S in all_compressed_S:
             reconstructed_block = reconstruct_image(compressed_S, compressed_H_pinv, (block_size, block_size))
             reconstructed_blocks.append(reconstructed_block)
-        total_block_reconstruction_time = time.time() - start_time
+        total_block_reconstruction_time = time.perf_counter() - reconstruction_start_time
         reconstructed_image = combine_blocks_into_image(reconstructed_blocks, image.shape, block_size)
-        
-    else:  
-        # RGB path (channel-independent processing)
+
+    else:
         channels = []
-        for channel in range(3):  
+        for channel in range(3):
             channel_blocks = split_image_into_blocks(image[:, :, channel], block_size)
             channel_compressed_S = [calculate_S(block, new_compressed_H) for block in channel_blocks]
+            all_compressed_S.append(channel_compressed_S)
             reconstructed_blocks = []
-            start_time = time.time()
+            reconstruction_start_time = time.perf_counter()
             for compressed_S in channel_compressed_S:
                 reconstructed_block = reconstruct_image(compressed_S, compressed_H_pinv, (block_size, block_size))
                 reconstructed_blocks.append(reconstructed_block)
-            total_block_reconstruction_time += time.time() - start_time
+            total_block_reconstruction_time += time.perf_counter() - reconstruction_start_time
             reconstructed_channel = combine_blocks_into_image(reconstructed_blocks, image[:, :, channel].shape, block_size)
             channels.append(reconstructed_channel)
         reconstructed_image = np.stack(channels, axis=-1)
-        
-    return reconstructed_image, all_compressed_S, total_block_reconstruction_time
 
+    total_online_time = time.perf_counter() - online_start_time
+    return reconstructed_image, all_compressed_S, total_block_reconstruction_time, total_online_time
 
-# ----------------------------------------------------------------------
-# Main experiment (fixed parameters as used in the paper)
-# ----------------------------------------------------------------------
-MR = 0.1
+####################################################################
+####  --------------------------------------------------------  ####
+####  Main experiment (fixed parameters as used in the paper)   ####
+####  --------------------------------------------------------  ####
+####################################################################
+
+MR = 0.04
 block_size = 32
 
-# 1. Build full Hadamard matrix
-start_time_hadamard = time.time()
-hadamard_matrix = hadamard(block_size**2)
-time_hadamard = time.time() - start_time_hadamard
+# 1. Build full Hadamard matrix (int8 storage)
+start_time_hadamard = time.perf_counter()
+hadamard_matrix = hadamard(block_size**2).astype(np.int8)
+time_hadamard = time.perf_counter() - start_time_hadamard
 
 # 2. Total Sequency ordering (one-time cost)
-start_time_reordering = time.time()
+start_time_reordering = time.perf_counter()
 new_reordered_matrix = sort_hadamard_by_total_sequency(hadamard_matrix)
-time_reordering = time.time() - start_time_reordering
+time_reordering = time.perf_counter() - start_time_reordering
 
-# 3. Compressed measurement matrix Φ
-new_compressed_H = compress_matrix(new_reordered_matrix, MR)
+# 3. Compressed measurement matrix Φ (float64 for numerical computations)
+new_compressed_H = compress_matrix(new_reordered_matrix, MR).astype(np.float64)
 
 # 4. Pre-compute pseudo-inverse Φ⁺ (used for all images)
-start_time_pinv = time.time()
+start_time_pinv = time.perf_counter()
 compressed_H_pinv = np.linalg.pinv(new_compressed_H)
-time_pinv = time.time() - start_time_pinv
+time_pinv = time.perf_counter() - start_time_pinv
 
 # ----------------------------------------------------------------------
-# Dataset paths (change to your local paths)
+# Dataset paths
 # ----------------------------------------------------------------------
-input_folder  = 'data/Set11'
+input_folder = '/Users/noone/Desktop/paper/archive/Urban 100/Urban100_HR'
 output_folder = 'results/'
-csv_file      = 'results/result.csv'
 
-os.makedirs(output_folder, exist_ok=True)
+run_timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
+run_folder = os.path.join(output_folder, run_timestamp)
+images_folder = os.path.join(run_folder, 'images')
+
+os.makedirs(images_folder, exist_ok=True)
 
 results = []
-total_reconstruction_time = 0
 image_files = [f for f in os.listdir(input_folder)
                if f.lower().endswith(('.png', '.jpg', '.jpeg', '.tif', '.tiff', '.bmp'))]
 
 for image_file in tqdm(image_files, desc="Processing Images", unit="image"):
     image_path = os.path.join(input_folder, image_file)
     image = load_image(image_path)
-    
-    reconstructed_image, _, image_recon_time = process_image(
+
+    reconstructed_image, _, image_recon_time, image_online_time = process_image(
         image, new_compressed_H, compressed_H_pinv, block_size)
-    total_reconstruction_time += image_recon_time
+    reconstructed_image = np.clip(reconstructed_image, 0, 1)
 
     # Quality metrics
     if len(image.shape) == 2:
-        ssim_val = ssim(image, reconstructed_image)
+        ssim_val = ssim(image, reconstructed_image, data_range=1.0)
         psnr_val = psnr(image * 255, reconstructed_image * 255, data_range=255)
     else:
         ssim_val = np.mean([ssim(image[..., c] * 255, reconstructed_image[..., c] * 255, data_range=255)
                            for c in range(3)])
         psnr_val = np.mean([psnr(image[..., c] * 255, reconstructed_image[..., c] * 255, data_range=255)
                            for c in range(3)])
-        
-    results.append([image_file, ssim_val, psnr_val])
+
+    results.append([image_file, ssim_val, psnr_val, image_recon_time, image_online_time])
 
     # Save reconstructed image
-    out_path = os.path.join(output_folder, f'reconstructed_{os.path.splitext(image_file)[0]}.png')
-    reconstructed_image = np.clip(reconstructed_image, 0, 1)
+    out_path = os.path.join(images_folder, f'reconstructed_{os.path.splitext(image_file)[0]}.png')
     Image.fromarray((reconstructed_image * 255).astype(np.uint8)).save(out_path)
-
 
 # ----------------------------------------------------------------------
 # Save CSV results
 # ----------------------------------------------------------------------
-df = pd.DataFrame(results, columns=['Image', 'SSIM', 'PSNR (dB)'])
+csv_file = os.path.join(run_folder, f'results_{run_timestamp}.csv')
+dataset_name = os.path.basename(os.path.normpath(input_folder))
+num_measurements = new_compressed_H.shape[0]
+
+df = pd.DataFrame(results, columns=['Image', 'SSIM', 'PSNR (dB)', 'Image Recon. Time (s)', 'Total Online Processing Time (s)'])
+
 avg_ssim = df['SSIM'].mean()
 avg_psnr = df['PSNR (dB)'].mean()
-df.loc[len(df)] = ['Average', avg_ssim, avg_psnr]
+avg_recon_time = df['Image Recon. Time (s)'].mean()
+avg_online_time = df['Total Online Processing Time (s)'].mean()
+
+df.loc[len(df)] = ['Average', avg_ssim, avg_psnr, avg_recon_time, avg_online_time]
+
+df.insert(1, 'Dataset', dataset_name)
+df.insert(2, 'Block Size', f'{block_size}x{block_size}')
+df.insert(3, 'N', block_size ** 2)
+df.insert(4, 'Sampling Ratio (MR)', MR)
+df.insert(5, 'Number of Measurements', num_measurements)
+df.insert(6, 'Hadamard Generation Time (s)', time_hadamard)
+df.insert(7, 'TS Reordering Time (s)', time_reordering)
+df.insert(8, 'Pseudo-inverse Computation Time (s)', time_pinv)
+
 df.to_csv(csv_file, index=False)
 
 # ----------------------------------------------------------------------
@@ -251,6 +270,7 @@ df.to_csv(csv_file, index=False)
 print("=" * 60)
 print("  Total Sequency (TS) Ordered Hadamard Compressive Sensing")
 print("=" * 60)
+print(f"Input folder        : {input_folder}")
 print(f"Block size          : {block_size} × {block_size}  (N = {block_size**2})")
 print(f"Sampling ratio (MR) : {MR:.2f}")
 print(f"Number of images    : {len(image_files)}")
@@ -261,5 +281,7 @@ print("-" * 60)
 print(f"Hadamard generation : {time_hadamard:.4f} s")
 print(f"TS reordering       : {time_reordering:.4f} s")
 print(f"Pseudo-inverse comp : {time_pinv:.4f} s")
-print(f"Avg recon. time/img : {total_reconstruction_time / len(image_files):.6f} s")
-print("=" * 60, "\n" )
+print(f"Avg recon. time/img : {avg_recon_time:.6f} s")
+print(f"Avg online time/img : {avg_online_time:.6f} s")
+print(f"CSV file            : {csv_file}")
+print("=" * 60, "\n")
